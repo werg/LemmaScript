@@ -14,6 +14,7 @@
   ],
   "scripts": {
     "build": "tsc -p tools/tsconfig.json",
+    "prepare": "npm run build",
     "prepublishOnly": "npm run build",
     "typecheck": "tsc -p tools/tsconfig.json --noEmit",
     "typecheck:examples": "tsc -p examples/tsconfig.json"
