@@ -6,7 +6,7 @@ import type { Expr, Stmt, Decl, FnDef, FnDefByMethod, Module, MatchPattern } fro
 import { anyExpr, anyExprInStmts, bindsNameInStmts, capturesResult, decimalNumberLiteral, exactIntegerLiteral, usesName, usesNameInStmts } from "./ir.js";
 import { replaceVar } from "./transform.js";
 import type { Ty } from "./typedir.js";
-import { optAbsent } from "./typedir.js";
+import { isBytes, optAbsent } from "./typedir.js";
 import { freshNameWhere, userNames } from "./names.js";
 import {
   DEFAULT_OPTIONS,
@@ -47,7 +47,7 @@ function comprehensionBinder(lam: Extract<Expr, { kind: "lambda" }>, value: Expr
 
 function tyToDafny(ty: Ty): string {
   switch (ty.kind) {
-    case "nat": return "nat";
+    case "nat": if (ty.byte) { needPreamble("Byte"); return "Byte"; } return "nat";
     case "int": return "int";
     case "real": return "real";
     case "bool": return "bool";
@@ -357,6 +357,29 @@ function emitSlice(obj: string, args: string[], rawArgs: Expr[]): string | null 
   return `${obj}[${loEx}..${hiEx}]`;
 }
 
+/** Methods in which a `Uint8Array` differs from an array; null for the others. */
+function emitBytesMethod(method: string, obj: string, args: string[], rawArgs: Expr[]): string | null {
+  const need = (name: Parameters<typeof needPreamble>[0]) => { needPreamble("Byte"); needPreamble(name); };
+  switch (method) {
+    case "with": need("BytesWith"); return `BytesWith(${obj}, ${args[0]}, ${args[1]})`;
+    case "subarray": return emitSlice(obj, args, rawArgs);
+    case "set":
+      need("BytesSet"); need("BytesOf");
+      return `BytesSet(${obj}, BytesOf(${args[0]}), ${args[1] ?? "0"})`;
+    case "fill":
+      need("BytesFill");
+      return `BytesFill(${obj}, ${args[0]}, ${args[1] ?? "0"}, ${args[2] ?? `|${obj}|`})`;
+    case "map": {
+      need("BytesOf");
+      const plain: Ty = { kind: "array", elem: { kind: "nat" } };
+      return `BytesOf(${emitExpr({ kind: "methodCall", obj: { kind: "var", name: obj }, objTy: plain, method, args: rawArgs, monadic: false })})`;
+    }
+    case "sort": case "join":
+      throw new Error(`Uint8Array.${method}() is not supported`);
+    default: return null;
+  }
+}
+
 /** Collapse nested forall/exists into a single quantifier with multiple bound vars. */
 function emitQuantifier(e: Expr & { kind: "forall" | "exists" }, keyword: string): string {
   const vars: string[] = [];
@@ -431,6 +454,10 @@ function emitExpr(e: Expr): string {
       const ty = e.objTy.kind;
       // Array methods
       if (ty === "array") {
+        if (isBytes(e.objTy)) {
+          const bytes = emitBytesMethod(e.method, obj, args, e.args);
+          if (bytes !== null) return bytes;
+        }
         if (e.method === "with")     return `${obj}[${args[0]} := ${args[1]}]`;
         if (e.method === "includes") return args.length > 1 ? `(${args[0]} in ${obj}[${args[1]}..])` : `(${args[0]} in ${obj})`;
         if (e.method === "indexOf") { needPreamble("SeqIndexOf"); return args.length > 1 ? `SeqIndexOfFrom(${obj}, ${args[0]}, ${args[1]})` : `SeqIndexOf(${obj}, ${args[0]})`; }
@@ -793,6 +820,9 @@ function emitExpr(e: Expr): string {
       if (!e.ctorOf && (e.fn === "Some" || e.fn === "None")) needPreamble("OptionType");
       if (e.fn === "SetToSeq") { needPreamble("SetToSeq"); return `SetToSeq(${args.join(", ")})`; }
       if (e.fn === "BigInt" || e.fn === "Number") return args[0]; // identity: both map to int
+      // A byte that was read is any integer from then on; otherwise Dafny holds
+      // the result of `a[i] + b[i]` to 0..255.
+      if (e.fn === "ByteValue") return `(${args[0]} as int)`;
       // Set literal: {a, b, c}
       if (e.fn === "SetLiteral") return `{${args.join(", ")}}`;
       if (e.fn === "JSFloorDiv") needPreamble("JSFloorDiv");
@@ -818,6 +848,7 @@ function emitExpr(e: Expr): string {
       if (e.fn === "MinOfSeqReal") { needPreamble("MathMinReal"); needPreamble("MinOfSeqReal"); }
       if (e.fn === "SeqIntToReal") needPreamble("SeqIntToReal");
       if (e.fn === "Perm") needPreamble("Perm");
+      if (e.fn === "NewBytes" || e.fn === "BytesOf") { needPreamble("Byte"); needPreamble(e.fn); }
       if (e.fn === "SetFromSeq") needPreamble("SetFromSeq");
       // A constructor application must spell the name the same way the
       // datatype declaration does — `dafnyCtorName`, not `escapeName`, since
@@ -966,7 +997,9 @@ function emitStmt(s: Stmt, indent: number): string {
         return `${pad}var ${escapeName(s.name)}: ${tyToDafny(resolveTy(s.type))} := map[${entries.join(", ")}];`;
       }
       if (s.value.kind === "havoc" || s.value.kind === "emptyMap" || s.value.kind === "emptySet" ||
-          (s.value.kind === "arrayLiteral" && s.value.elems.length === 0))
+          (s.value.kind === "arrayLiteral" && s.value.elems.length === 0) ||
+          // Left to itself, Dafny infers seq<int> and forgets the range in a loop.
+          isBytes(s.type))
         return `${pad}var ${escapeName(s.name)}: ${tyToDafny(s.type)} := ${emitExpr(s.value)};`;
       return `${pad}var ${escapeName(s.name)} := ${emitExpr(s.value)};`;
     case "assign":

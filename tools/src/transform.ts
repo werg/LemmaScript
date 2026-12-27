@@ -6,7 +6,7 @@
  */
 
 import type { TExpr, TStmt, TModule, Ty } from "./typedir.js";
-import { anyTExpr, containsNat, forEachTExprChild, forEachTStmtChild, forEachTyChild, isBigInt, mapTExpr, mapTStmt, optAbsent, tyEqual, unwrapAlias } from "./typedir.js";
+import { anyTExpr, containsNat, forEachTExprChild, forEachTStmtChild, forEachTyChild, isBigInt, isBytes, mapTExpr, mapTStmt, optAbsent, tyEqual, unwrapAlias } from "./typedir.js";
 import type { Expr, Stmt, Decl, Module, FnDef, FnDefByMethod, FnMethod, MatchArm, ConstDecl, MatchPattern } from "./ir.js";
 import { anyExpr, anyExprInStmts, bindsNameInStmts, forEachStmtChild, mapExpr, mapStmt, mapStmtChildren, pWild, pCtor, pLiteral, patternBinders, patternCtor, usesNameInStmts } from "./ir.js";
 import type { TypeDeclInfo, VariantInfo } from "./types.js";
@@ -677,6 +677,14 @@ function buildPlaceWrite(recv: TExpr, newVal: Expr): { target: string; value: Ex
   return null;
 }
 
+/** The mutating call that is being lowered as a statement of its own, written back to its receiver. */
+let _statementCall: TExpr | null = null;
+
+function isNewBytes(e: TExpr): boolean {
+  return ("freshClone" in e && !!e.freshClone) ||
+    (e.kind === "call" && e.fn.kind === "var" && (e.fn.name === "NewBytes" || e.fn.name === "BytesOf"));
+}
+
 /** Reject an in-place mutating call whose receiver is not a variable or field path. */
 function unsupportedInPlaceMutation(recv: TExpr, method: string): never {
   throw new Error(
@@ -1194,7 +1202,8 @@ function lowerExpr(e: TExpr, binds: Stmt[] | null): Expr {
         return { kind: "methodCall", obj: transformExpr(e.obj), objTy: e.obj.ty, method, args: [idx], monadic: false };
       }
       const wrappedIdx = isArray(e.obj.ty) && !isNat(e.idx.ty) ? { kind: "toNat" as const, expr: idx } : idx;
-      return { kind: "index", arr: transformExpr(e.obj), idx: wrappedIdx };
+      const read: Expr = { kind: "index", arr: transformExpr(e.obj), idx: wrappedIdx };
+      return isBytes(e.obj.ty) && _opts.backend === "dafny" ? { kind: "app", fn: "ByteValue", args: [read] } : read;
     }
 
     case "call": {
@@ -1354,6 +1363,10 @@ function lowerExpr(e: TExpr, binds: Stmt[] | null): Expr {
         if (e.builtinId === "array.splice") {
           throw new Error("Array.splice() is only supported as a statement or direct let/assignment/return");
         }
+        // `b.fill(v)` changes b wherever it stands; as a value it is taken only
+        // where nobody else holds the array.
+        if (isBytes(e.fn.obj.ty) && e.fn.field === "fill" && e !== _statementCall && !isNewBytes(e.fn.obj))
+          throw new Error("Uint8Array.fill() on a variable is only supported as a statement of its own");
         const recv = lowerExpr(e.fn.obj, binds);
         let method = e.fn.field;
         const spec = e.builtinId !== undefined ? builtinSpec(e.builtinId) : null;
@@ -2889,6 +2902,7 @@ function transformStmt(s: TStmt, typeDecls: TypeDeclInfo[]): Stmt[] {
         const recv = s.expr.fn.obj;
         const f = s.expr.fn.field;
         if (isMutatingCollectionMethod(recv.ty, f)) {
+          _statementCall = s.expr;
           if (recv.kind === "var") {
             const { binds, expr } = liftMethodCalls(s.expr);
             return [

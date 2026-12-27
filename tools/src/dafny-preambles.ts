@@ -274,6 +274,48 @@ const SEQ_SPLICE_REMOVED = `function SeqSpliceRemoved<T>(s: seq<T>, start: int, 
   s[actualStart..actualStart + actualDelete]
 }`;
 
+// A write past 0..255 is a proof obligation here, where JavaScript would store
+// it modulo 256: every change of a `Uint8Array` goes through these.
+const BYTE = `type Byte = x: int | 0 <= x < 256 witness 0`;
+
+const NEW_BYTES = `function NewBytes(n: int): seq<Byte>
+  requires n >= 0
+  ensures |NewBytes(n)| == n
+  ensures forall i :: 0 <= i < n ==> NewBytes(n)[i] == 0
+{
+  seq(n, _ => 0)
+}`;
+
+const BYTES_OF = `function BytesOf(xs: seq<int>): seq<Byte>
+  requires forall i :: 0 <= i < |xs| ==> 0 <= xs[i] < 256
+  ensures BytesOf(xs) == xs
+{
+  xs
+}`;
+
+const BYTES_WITH = `function BytesWith(b: seq<Byte>, i: int, v: int): seq<Byte>
+  requires 0 <= i < |b|
+  requires 0 <= v < 256
+{
+  b[i := v]
+}`;
+
+const BYTES_SET = `function BytesSet(b: seq<Byte>, src: seq<Byte>, at: int): seq<Byte>
+  requires 0 <= at <= |b| - |src|
+  ensures |BytesSet(b, src, at)| == |b|
+{
+  b[..at] + src + b[at + |src|..]
+}`;
+
+const BYTES_FILL = `function BytesFill(b: seq<Byte>, v: int, start: int, end: int): seq<Byte>
+  requires 0 <= v < 256
+  requires 0 <= start <= end <= |b|
+  ensures |BytesFill(b, v, start, end)| == |b|
+  ensures forall i :: 0 <= i < |b| ==> BytesFill(b, v, start, end)[i] == (if start <= i < end then v else b[i])
+{
+  seq(|b|, i requires 0 <= i < |b| => if start <= i < end then v else b[i])
+}`;
+
 const SEQ_AT = `function SeqAt<T>(s: seq<T>, i: int): Option<T>
 {
   var idx := if i < 0 then |s| + i else i;
@@ -744,6 +786,12 @@ export const PREAMBLE_CODE = {
   SafeSlice: SAFE_SLICE,
   SeqSplice: SEQ_SPLICE,
   SeqSpliceRemoved: SEQ_SPLICE_REMOVED,
+  Byte: BYTE,
+  NewBytes: NEW_BYTES,
+  BytesOf: BYTES_OF,
+  BytesWith: BYTES_WITH,
+  BytesSet: BYTES_SET,
+  BytesFill: BYTES_FILL,
   SeqAt: SEQ_AT,
   StringAt: STRING_AT,
   StringCharAt: STRING_CHAR_AT,

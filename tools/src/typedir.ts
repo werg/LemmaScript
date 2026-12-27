@@ -16,7 +16,7 @@ import type { BuiltinId } from "./builtins.js";
 // JS semantics: `number / number` is real, but `bigint / bigint` is integer.
 export type Ty =
   | { kind: "bool" }
-  | { kind: "nat"; big?: boolean }
+  | { kind: "nat"; big?: boolean; byte?: true }   // byte: element of a `Uint8Array` (0..255); only ever the `elem` of an `array`
   | { kind: "int"; big?: boolean }
   | { kind: "real" }
   | { kind: "string"; values?: string[] }   // values: members of an inline string-union (`"a" | "b"`), kept for record-index-by-enum
@@ -31,6 +31,19 @@ export type Ty =
   | { kind: "user"; name: string }
   | { kind: "fn"; params: Ty[]; result: Ty }
   | { kind: "unknown" }
+
+/** `Uint8Array`: a sequence whose elements are bytes. */
+export const BYTES: Ty = { kind: "array", elem: { kind: "nat", byte: true } };
+
+export function isBytes(ty: Ty): boolean {
+  return ty.kind === "array" && ty.elem.kind === "nat" && !!ty.elem.byte;
+}
+
+/** Type of an element once it has been read: a byte is an ordinary `nat` then,
+ *  so that arithmetic on it is not held to 0..255. */
+export function readElemTy(elem: Ty): Ty {
+  return elem.kind === "nat" && elem.byte ? { kind: "nat" } : elem;
+}
 
 /** True for an int/nat that came from a TS `bigint` (integer division semantics). */
 export function isBigInt(ty: Ty): boolean {
@@ -134,7 +147,8 @@ export function tyEqual(a: Ty, b: Ty): boolean {
       const av = new Set(a.values), bv = new Set(bs.values);
       return av.size === bv.size && a.values.every(v => bv.has(v));
     }
-    case "int": case "nat": return !!a.big === !!(b as typeof a).big;
+    case "int": return !!a.big === !!(b as typeof a).big;
+    case "nat": return !!a.big === !!(b as typeof a).big && !!a.byte === !!(b as typeof a).byte;
     case "bool": case "real": case "void": case "null": case "unknown": return true;   // no payload
   }
 }

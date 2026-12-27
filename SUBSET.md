@@ -36,6 +36,7 @@ Two things shape what you can verify:
 | `boolean` | bool | |
 | `string` | string | Modelled per the project's `string-semantics` (SPEC_DAFNY.md §4): Unicode scalars by default, UTF-16 code units under `"javascript-utf16"`. |
 | `T[]` / `Array<T>` / `readonly T[]` | sequence | |
+| `Uint8Array` | sequence of `Byte` (0..255) | Dafny only. A write out of range is a failed proof, not a wrapped value. No views on an `ArrayBuffer`. |
 | `[A, B, ...]` (heterogeneous tuple) | tuple | Native tuple (`(A, B)` / `A × B`). Access needs a literal index (`t[0]`, `t[1]`); `const [a, b] = t` works. |
 | `[T, T, ...]` (homogeneous tuple) | sequence | Same-typed elements model as a `seq` (more capable than a fixed tuple). |
 | `Map<K, V>` / `Record<K, V>` | map | |
@@ -86,6 +87,7 @@ Generics work: `<T extends Base>` parameters, plus the higher-order array method
 Arrays, strings, maps, and sets all carry a useful slice of their standard library. A representative set (Dafny has the fullest coverage — see [SPEC.md §3.2](SPEC.md#32-special-forms) for the exact list and any per-backend gaps):
 
 - **Array** — `.length`, indexing `a[i]`, `.at` (Dafny only), `.map`, `.filter`, `.some`, `.every`, `.includes`, `.indexOf`, `.find`, `.findIndex`, `.slice`, `.concat`, `.flat`, `.join`, `.shift`, `.pop`, `.splice` (Dafny only), immutable update `a.with(i, v)` (and `a[i] = v`), spread `[...a, x]`.
+- **Uint8Array** (Dafny only) — as arrays, and `new Uint8Array(n)` / `(xs)`, `.set`, `.fill`, `.subarray`; not `.sort` or `.join`.
 - **String** — `.length`, indexing, `.at` (Dafny only), `.slice`, `.substring`, `.indexOf`, `.lastIndexOf` (Dafny only), `.includes`, `.startsWith`, `.endsWith`, `.replace` (Dafny only, string args), `.split`, `.trim`/`.trimStart`/`.trimEnd`, `.toLowerCase`/`.toUpperCase`, `.charAt` (Dafny only), `.charCodeAt`.
 - **Map / Record** — `.get` (returns optional in code, direct in specs), `.set`, `.has`, `.delete`, `.size`, `in`, object-literal construction, `Object.entries`/`values`/`fromEntries`.
 - **Set** — `.add`, `.delete`, `.has`, `.size`, `in`, iteration.

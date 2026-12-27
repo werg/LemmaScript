@@ -8,7 +8,7 @@
 import type { RawExpr, RawStmt, RawFunction, RawModule } from "./rawir.js";
 import { forEachRawExprChild, forEachRawStmtChild, walkRawStmts } from "./rawir.js";
 import type { Ty, TExpr, TStmt, TFunction, TModule, TParam, CallKind } from "./typedir.js";
-import { isBigInt, optAbsent, tyEqual, isTerminatorKind } from "./typedir.js";
+import { BYTES, isBigInt, isBytes, readElemTy, optAbsent, tyEqual, isTerminatorKind } from "./typedir.js";
 import { tyToCanonical } from "./types.js";
 import { parseSpecType } from "./spec-type.js";
 import type { FieldInfo, TypeDeclInfo } from "./types.js";
@@ -1305,6 +1305,18 @@ function resolveCoercedElems(rawElems: RawExpr[], elemTy: Ty | null, ctx: Ctx): 
   });
 }
 
+/** `typeof x === "bigint"` where the type of x leaves only one answer: a check
+ *  of what a caller without types may pass, which the model takes as given. */
+function knownTypeof(e: Extract<RawExpr, { kind: "binop" }>, ctx: Ctx): boolean | null {
+  if (e.op !== "===" && e.op !== "!==" && e.op !== "==" && e.op !== "!=") return null;
+  const [of, name] = e.left.kind === "unop" ? [e.left, e.right] : [e.right, e.left];
+  if (of.kind !== "unop" || of.op !== "typeof" || name.kind !== "str") return null;
+  const ty = expandAlias(resolveExpr(of.expr, ctx).ty, ctx.typeDecls);
+  const is = ty.kind === "bool" ? "boolean" : ty.kind === "string" ? "string" : ty.kind === "real" ? "number"
+    : ty.kind === "int" || ty.kind === "nat" ? (isBigInt(ty) ? "bigint" : "number") : null;
+  return is === null ? null : (is === name.value) === (e.op === "===" || e.op === "==");
+}
+
 function resolveExpr(e: RawExpr, ctx: Ctx): TExpr {
   const expr = resolveExprInner(e, ctx);
   const out = { ...expr, ty: primitiveValueType(expr.ty, ctx.typeDecls) };
@@ -1358,6 +1370,8 @@ function resolveExprInner(e: RawExpr, ctx: Ctx): TExpr {
     }
 
     case "binop": {
+      const known = knownTypeof(e, ctx);
+      if (known !== null) return { kind: "bool", value: known, ty: { kind: "bool" } };
       let left = resolveExpr(e.left, ctx);
       // && and ==> narrowing: left-side optional/nullish checks narrow the right side.
       // (For ==>, the premise is assumed in the conclusion — same principle.)
@@ -1548,6 +1562,17 @@ function resolveExprInner(e: RawExpr, ctx: Ctx): TExpr {
           };
         }
       }
+      if (e.fn.kind === "var" && (e.fn.name === "__newBytes" || e.fn.name === "__bytesOf")) {
+        const arg = resolveExpr(e.args[0], ctx);
+        // A copy of bytes is the same value and a new object.
+        if (isBytes(arg.ty)) return { ...arg, freshClone: true } as TExpr;
+        const made = e.fn.name === "__newBytes" ? arg.ty : arg.ty.kind === "array" ? arg.ty.elem : arg.ty;
+        const emptyLit = arg.kind === "arrayLiteral" && arg.elems.length === 0;
+        if (!emptyLit && made.kind !== "nat" && made.kind !== "int")
+          throw new Error(`new Uint8Array(...) needs whole numbers (got ${tyToCanonical(arg.ty)})`);
+        const fn: TExpr = { kind: "var", name: e.fn.name === "__newBytes" ? "NewBytes" : "BytesOf", ty: { kind: "unknown" } };
+        return { kind: "call", fn, args: [arg], ty: BYTES, callKind: "pure" };
+      }
       const fn = resolveExpr(e.fn, ctx);
       const builtinId = fn.kind === "field" ? recognizeBuiltin(fn.obj.ty, fn.field) : null;
       const bSpec = builtinId ? builtinSpec(builtinId) : null;
@@ -1645,7 +1670,7 @@ function resolveExprInner(e: RawExpr, ctx: Ctx): TExpr {
       let idxTy: Ty;
       let narrowedMapKey: true | undefined;
       if (obj.ty.kind === "array") {
-        idxTy = obj.ty.elem;
+        idxTy = readElemTy(obj.ty.elem);
       } else if (obj.ty.kind === "string") {
         idxTy = { kind: "string" };
       } else if (obj.ty.kind === "tuple") {
@@ -1770,7 +1795,7 @@ function resolveExprInner(e: RawExpr, ctx: Ctx): TExpr {
         } else if (step.kind === "index") {
           let idx = resolveExpr(step.idx, ctx);
           if (stepInTy.kind === "map") idx = coerceToTargetTy(idx, stepInTy.key, ctx.typeDecls);
-          const idxTy: Ty = stepInTy.kind === "array" ? stepInTy.elem
+          const idxTy: Ty = stepInTy.kind === "array" ? readElemTy(stepInTy.elem)
             : stepInTy.kind === "string" ? { kind: "string" }
             : stepInTy.kind === "map" ? { kind: "optional", inner: stepInTy.value }
             : { kind: "unknown" };
@@ -2616,7 +2641,7 @@ function resolveStmt(s: RawStmt, ctx: Ctx): [TStmt, Env | null] {
       let env = ctx.env;
       if (s.names.length === 1) {
         // Single name: element type from array/set
-        const elemTy: Ty = iterable.ty.kind === "array" ? iterable.ty.elem
+        const elemTy: Ty = iterable.ty.kind === "array" ? readElemTy(iterable.ty.elem)
           : iterable.ty.kind === "set" ? iterable.ty.elem
           : { kind: "unknown" };
         nameTypes.push(elemTy);

@@ -8,7 +8,7 @@
 
 import { parseSpecTypeKernel } from "./spec-type-parser.js";
 import type { SpecTy } from "./spec-type-parser.js";
-import type { Ty } from "./typedir.js";
+import { BYTES, type Ty } from "./typedir.js";
 
 function specTyToTy(st: SpecTy): Ty {
   switch (st.kind) {
@@ -22,7 +22,7 @@ function specTyToTy(st: SpecTy): Ty {
     case "void": return { kind: "void" };
     case "null": return { kind: "null" };
     case "unknown": return { kind: "unknown" };
-    case "user": return { kind: "user", name: st.name };
+    case "user": return /^Uint8Array(<|$)/.test(st.name) ? BYTES : { kind: "user", name: st.name };
     case "array": return { kind: "array", elem: specTyToTy(st.elem) };
     case "set": return { kind: "set", elem: specTyToTy(st.elem) };
     case "optionalUndef": return { kind: "optional", inner: specTyToTy(st.inner) };

@@ -8,14 +8,16 @@
 import type { Expr, Stmt, Decl, Module, MatchPattern } from "./ir.js";
 import { anyExpr, anyExprInStmts, decimalNumberLiteral, usesName, usesNameInDecl, patternBinders } from "./ir.js";
 import type { Ty } from "./typedir.js";
-import { containsNat, forEachTyChild, optAbsent } from "./typedir.js";
+import { isBytes, containsNat, forEachTyChild, optAbsent } from "./typedir.js";
 import { freshName, freshNameWhere, isUserName } from "./names.js";
 
 // ── Ty → Lean type string ──────────────────────────────────
 
+const BYTES_UNSUPPORTED = "Uint8Array is not supported by the Lean backend (restrict the file with `//@ backend dafny`).";
+
 function tyToLean(ty: Ty): string {
   switch (ty.kind) {
-    case "nat": return "Nat";
+    case "nat": if (ty.byte) throw new Error(BYTES_UNSUPPORTED); return "Nat";
     case "int": return "Int";
     case "real":
       // Real arithmetic isn't supported by the Lean backend yet: ℝ is
@@ -321,6 +323,7 @@ function emitMethodCall(objTy: Ty, method: string, monadic: boolean, obj: string
     }
   }
   // Array methods
+  if (isBytes(objTy)) throw new Error(BYTES_UNSUPPORTED);
   if (tyKind === "array") {
     if (method === "map")      return `${obj}.${monadic ? "mapM" : "map"} ${args[0]}`;
     if (method === "filter")   return `${obj}.${monadic ? "filterM" : "filter"} ${args[0]}`;
@@ -617,6 +620,7 @@ function emitExpr(e: Expr, parentPrec?: number): string {
       }
       // Option constructors arrive Dafny-spelled from transform (`app "Some"`);
       // Lean core exports the lowercase forms as top-level names.
+      if (e.fn === "NewBytes" || e.fn === "BytesOf") throw new Error(BYTES_UNSUPPORTED);
       if (e.fn === "Some" && args.length === 1) return `some ${args[0]}`;
       if (e.fn === "None" && args.length === 0) return `none`;
       // SetToSeq → .toArray for Lean (HashSet has native toArray)

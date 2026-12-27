@@ -188,6 +188,8 @@ function aliasSourceInfo(e: TExpr, typeDecls: TypeDeclInfo[], allowNonMutableWra
       if (e.fn.kind === "field") {
         const m = e.fn.field;
         const objTy = e.fn.obj.ty.kind;
+        // `b.subarray(…)` is a view: writing to either changes both.
+        if (objTy === "array" && m === "subarray") return aliasSourceInfo(e.fn.obj, typeDecls, true);
         if (
           (objTy === "map" && (m === "get" || m === "values" || m === "entries")) ||
           ((objTy === "set" || objTy === "array") && (m === "values" || m === "entries"))

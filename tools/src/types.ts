@@ -6,7 +6,7 @@
  * text into `Ty`. Downstream passes consume `Ty` without `ts-morph`.
  */
 
-import type { Ty } from "./typedir.js";
+import { isBytes, type Ty } from "./typedir.js";
 
 // ── Type info extracted from TS ──────────────────────────────
 
@@ -56,7 +56,7 @@ export function tyToCanonical(ty: Ty): string {
     case "void":   return "void";
     case "null":   return "null";
     case "unknown":return "unknown";
-    case "array":  return `seq<${tyToCanonical(ty.elem)}>`;
+    case "array":  return isBytes(ty) ? "Uint8Array" : `seq<${tyToCanonical(ty.elem)}>`;
     case "tuple":  return `(${ty.elems.map(tyToCanonical).join(", ")})`;
     case "map":    return `map<${tyToCanonical(ty.key)}, ${tyToCanonical(ty.value)}>`;
     case "set":    return `set<${tyToCanonical(ty.elem)}>`;

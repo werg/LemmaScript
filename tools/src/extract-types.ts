@@ -5,7 +5,7 @@
 // serialization or re-parsing with a scratch ts-morph SourceFile.
 
 import { Node, SyntaxKind, ts, type Signature, type SourceFile, type Symbol as MorphSymbol, type Type, type TypeNode, type TypeReferenceNode } from "ts-morph";
-import { optAbsent, type Ty, tyEqual } from "./typedir.js";
+import { BYTES, optAbsent, type Ty, tyEqual } from "./typedir.js";
 import type { TypeDeclInfo } from "./types.js";
 
 export interface ErasedTypeParam {
@@ -79,6 +79,13 @@ export function isDefaultLibCollectionSymbol(sym: MorphSymbol | undefined): bool
   const target = unwrapAliasSymbol(sym);
   if (!target || !BUILTIN_COLLECTION_NAMES.has(target.getName())) return false;
   return isDefaultLibSymbol(target);
+}
+
+/** True when `type` is the genuine default-library `Uint8Array` (not a subclass
+ *  such as Node's `Buffer`, whose `slice` shares memory). */
+export function isBytesType(type: Type): boolean {
+  const target = unwrapAliasSymbol(type.getSymbol());
+  return target?.getName() === "Uint8Array" && isDefaultLibSymbol(target);
 }
 
 /** True when `type` is a genuine default-library `Array<T>` or `ReadonlyArray<T>`.
@@ -580,6 +587,8 @@ export function isAssertionSignature(sig: Signature): boolean {
  *  `ReadonlySet`, `Map`, `ReadonlyMap`, `Record`) to a canonical `Ty`, or
  *  `null` when the name and arity do not match. */
 function lowerBuiltinCollection(name: string, args: Ty[]): Ty | null {
+  // Its type argument says which buffer lies behind it, which the model leaves out.
+  if (name === "Uint8Array") return BYTES;
   if ((name === "Array" || name === "ReadonlyArray") && args.length === 1) {
     return { kind: "array", elem: args[0] };
   }
@@ -700,6 +709,7 @@ export function typeToTsString(type: Type, ctx: ExtractTypeCtx = EMPTY_CTX): str
   if (type.isTuple()) {
     return `[${type.getTupleElements().map(t => typeToTsString(t, ctx)).join(", ")}]`;
   }
+  if (isBytesType(type)) return "Uint8Array";
   if (isBuiltinArrayType(type)) {
     const elem = type.getArrayElementTypeOrThrow();
     return `${typeToTsString(elem, ctx)}[]`;
@@ -1162,6 +1172,7 @@ function lowerCheckerType(type: Type, ctx: ExtractTypeCtx, visited: Set<Type>, s
     return tupleTyFromElems(elems);
   }
 
+  if (isBytesType(type)) return BYTES;
   if (isBuiltinArrayType(type)) {
     if (visited.has(type)) return { kind: "unknown" };
     const nextVisited = new Set(visited);

@@ -17,7 +17,7 @@
  */
 
 import type { Ty, TExpr } from "./typedir.js";
-import { optAbsent } from "./typedir.js";
+import { isBytes, optAbsent, readElemTy } from "./typedir.js";
 
 export type RecvKind = "array" | "string" | "map" | "set";
 
@@ -50,7 +50,7 @@ const INT = (): Ty => ({ kind: "int" });
 const STRING = (): Ty => ({ kind: "string" });
 const self = (objTy: Ty): Ty => objTy;
 const optElem = (objTy: Ty): Ty =>
-  objTy.kind === "array" ? { kind: "optional", inner: objTy.elem } : UNKNOWN;
+  objTy.kind === "array" ? { kind: "optional", inner: readElemTy(objTy.elem) } : UNKNOWN;
 const arrElemAt0 = (objTy: Ty, i: number): Ty | null =>
   i === 0 && objTy.kind === "array" ? objTy.elem : null;
 const arrElemAll = (objTy: Ty): Ty | null =>
@@ -109,7 +109,8 @@ export const BUILTINS = {
     hof: { shape: "element" },
     // Prefer the lambda's declared return type (handles multi-statement bodies
     // where body[0] is an `if`, not a `return`); fall back to the body's return.
-    ret: (_objTy, args) => {
+    ret: (objTy, args) => {
+      if (isBytes(objTy)) return objTy;
       if (args.length >= 1 && args[0].kind === "lambda") {
         const lam = args[0];
         const retTy: Ty = lam.ty.kind === "fn" ? lam.ty.result
@@ -121,6 +122,10 @@ export const BUILTINS = {
   "array.with": { ret: (objTy) => objTy, pure: true,
     intArgPositions: [0], argSlot: arrElemAt1 },
   "array.at": { ret: optElem, pure: true },
+  // Uint8Array only. `subarray` shares the receiver's memory (alias-check-pass).
+  "array.subarray": { ret: self, pure: true },
+  "array.set": { ret: self, pure: false, mutates: "order" },
+  "array.fill": { ret: self, pure: false, mutates: "order" },
 
   // ── string ────────────────────────────────────────────────
   "string.trim": { ret: STRING, pure: true },

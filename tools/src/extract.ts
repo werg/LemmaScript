@@ -21,6 +21,7 @@ import {
   hasIndexedAccessType,
   isAssertionSignature,
   isBuiltinArrayType,
+  isBytesType,
   isDefaultLibCollectionSymbol,
   isDefaultLibSymbol,
   isTrackableTypeSymbol,
@@ -927,6 +928,10 @@ function extractExpr(node: Expression): RawExpr {
       unsupportedAssignmentExpr(node);
     }
     const op = node.getOperatorToken().getText();
+    // `x instanceof Uint8Array` where x can be nothing else.
+    if (op === "instanceof" && node.getRight().getText() === "Uint8Array" && isBytesType(node.getLeft().getType())) {
+      return { kind: "bool", value: true };
+    }
     // Nullish coalescing: a ?? b — single-eval, narrow rewrites to someMatch
     if (op === "??") {
       return { kind: "nullish", left: extractExpr(node.getLeft()), right: extractExpr(node.getRight()) };
@@ -1131,6 +1136,7 @@ function extractExpr(node: Expression): RawExpr {
   // new Map<K,V>() / new Set<T>() — with or without initializer
   if (Node.isNewExpression(node)) {
     const name = node.getExpression().getText();
+    if (name === "Uint8Array" && isBytesType(node.getType())) return extractNewBytes(node);
     if (name === "Map" || name === "Set") {
       const typeArgs = node.getTypeArguments();
       const colCtx = currentTypeCtx({ eraseGenerics: true });
@@ -1865,10 +1871,32 @@ function markFreshClone(e: RawExpr): RawExpr {
   return e;
 }
 
+/** `new Uint8Array(n)` is n zeros; `new Uint8Array(xs)` copies an array or
+ *  another `Uint8Array`. A view on an `ArrayBuffer` shares its memory with
+ *  whoever else holds the buffer, which the model cannot say. */
+function extractNewBytes(node: import("ts-morph").NewExpression): RawExpr {
+  const args = node.getArguments() as Expression[];
+  if (args.length === 0) return newBytes({ kind: "num", value: 0 });
+  const type = args[0].getType();
+  if (args.length === 1 && (type.isNumber() || type.isNumberLiteral())) return newBytes(extractExpr(args[0]));
+  if (args.length === 1 && (isBytesType(type) || isBuiltinArrayType(type) || type.isTuple())) return bytesOf(extractExpr(args[0]));
+  throw new Error(`new Uint8Array(...) at line ${node.getStartLineNumber()}: only a length, an array or another Uint8Array is supported`);
+}
+const newBytes = (length: RawExpr): RawExpr => ({ kind: "call", fn: { kind: "var", name: "__newBytes" }, args: [length] });
+const bytesOf = (values: RawExpr): RawExpr => ({ kind: "call", fn: { kind: "var", name: "__bytesOf" }, args: [values] });
+
 const COMPOUND_OPS: Record<string, string> = {
   "+=": "+", "-=": "-", "*=": "*", "/=": "/", "%=": "%",
   "<<=": "<<", ">>=": ">>", "|=": "|", "&=": "&", "^=": "^", "**=": "**",
 };
+
+/** The operands of a comma expression, left to right (one for anything else). */
+function commaParts(expr: Expression): Expression[] {
+  expr = unwrapParens(expr);
+  return Node.isBinaryExpression(expr) && expr.getOperatorToken().getKind() === SyntaxKind.CommaToken
+    ? [...commaParts(expr.getLeft()), ...commaParts(expr.getRight())]
+    : [expr];
+}
 
 /** Desugar a statement-position side-effecting expression — `x = e`, `x += e`,
  *  `i++`, `arr[i] = v`, etc. — into a `RawAssign`. Returns null when no shape
@@ -2016,11 +2044,11 @@ function endsWithBlock(s: Node): boolean {
  *  doesn't skip the loop update. The `update` node is shared by reference —
  *  the IR is transformed functionally downstream (no in-place mutation), so
  *  aliasing it across the body is safe. */
-function insertUpdateBeforeContinue(stmts: RawStmt[], update: RawStmt): RawStmt[] {
+function insertUpdateBeforeContinue(stmts: RawStmt[], update: RawStmt[]): RawStmt[] {
   const out: RawStmt[] = [];
   for (const s of stmts) {
     if (s.kind === "continue") {
-      out.push(update, s);
+      out.push(...update, s);
     } else if (s.kind === "if") {
       out.push({ ...s, then: insertUpdateBeforeContinue(s.then, update), else: insertUpdateBeforeContinue(s.else, update) });
     } else if (s.kind === "switch") {
@@ -2503,16 +2531,20 @@ function extractStmt(s: Node, line: number, result: RawStmt[]): void {
       let extractedBody = extractBody(bodyNode);
       if (incrementor) {
         const incLine = incrementor.getStartLineNumber();
-        const asStmt = desugarStmtExpr(incrementor, incLine);
-        if (!asStmt) throw new Error(`for(...) at line ${line}: incrementor must be an assignment, compound assignment, or ++/--`);
+        // `i--, n >>= 8n`: each part is a statement of its own, in order.
+        const parts = commaParts(incrementor).map(part => {
+          const stmt = desugarStmtExpr(part, incLine);
+          if (!stmt) throw new Error(`for(...) at line ${line}: incrementor must be an assignment, compound assignment, or ++/--`);
+          return stmt;
+        });
         // The loop variable update runs at the bottom of every iteration. A
         // `continue` in the body would skip it, so emit a copy of the update
         // immediately before each same-scope `continue` (transform's
         // eliminateTopLevelContinue then turns `if (X) { update; continue }`
         // into `if (X) { update } else { rest }`). Nested `while`/`for-of`
         // loops own their continue scope and are left untouched.
-        extractedBody = insertUpdateBeforeContinue(extractedBody, asStmt);
-        extractedBody.push(asStmt);
+        extractedBody = insertUpdateBeforeContinue(extractedBody, parts);
+        extractedBody.push(...parts);
       }
 
       let condExpr: RawExpr = cond ? extractExpr(cond) : { kind: "bool", value: true };
@@ -4217,6 +4249,7 @@ function extractModuleImpl(sourceFile: SourceFile, options: LscOptions,
       }
     }
     // Unwrap arrays and generics to find user-defined types
+    if (isBytesType(t)) return;
     if (isBuiltinArrayType(t)) { resolveType(t.getArrayElementTypeOrThrow(), locationNode); return; }
     // Honor `//@ declare-type` shadowing on named interfaces/types before
     // walking their index signatures (mirrors the alias check above).

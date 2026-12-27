@@ -13,6 +13,7 @@
 import type { Expr, Stmt } from "./ir.js";
 import { forEachStmtChild } from "./ir.js";
 import type { TExpr, Ty } from "./typedir.js";
+import { isBytes } from "./typedir.js";
 import {
   extendFieldPlace,
   extendUnwrapPlace,
@@ -48,6 +49,7 @@ export function isMutatingCollectionMethod(recvTy: Ty, method: string): boolean 
   if (recvTy.kind === "array" && (method === "push" || method === "unshift" || method === "sort")) {
     return true;
   }
+  if (isBytes(recvTy) && (method === "set" || method === "fill")) return true;
   return false;
 }
 

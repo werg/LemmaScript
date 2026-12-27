@@ -544,6 +544,12 @@ With `local`, `SeqFilter` and `SeqAll` replace the corresponding
 | `arr.splice(s, d, ...xs)` | — | `SeqSplice(arr, s, d, [xs])` + removed = `SeqSpliceRemoved(arr, s, d)` (statement / let / assign / return) |
 | `arr.sort(cmp)` | — | `SeqSortBy(arr, cmp)` (preamble axiom: permutation + length-preserving + sorted; mutating; `requires` cmp a total preorder) |
 | `arr.sort()` (no comparator) | — | `SeqSort(arr)` (preamble axiom: permutation + length-preserving only — JS default order is type-dependent) |
+| `new Uint8Array(n)` | — | `NewBytes(n)`: n zeros, as a `seq<Byte>` (`Byte` is 0..255) |
+| `new Uint8Array(xs)` | — | `BytesOf(xs)`; requires every element in 0..255. Of a `Uint8Array`: a copy, `xs` itself |
+| `bytes[i] = v` | — | `bytes := BytesWith(bytes, i, v)`; requires `i` in the array and `v` in 0..255 (JavaScript drops the one and wraps the other) |
+| `bytes.set(src, at)` / `bytes.fill(v, from, to)` | — | `BytesSet` / `BytesFill` (mutating → reassignment) |
+| `bytes.subarray(from, to)` | — | `bytes[from..to]`; shares memory, so changing one while the other is still used is refused |
+| `x instanceof Uint8Array`, `typeof x === "bigint"` … where the type of `x` leaves one answer | constant | constant |
 | `arr.slice(start)` | `arr.extract start arr.size` | `arr[start..]` |
 | `arr.slice(start, end)` | `arr.extract start end` | `arr[start..end]` |
 | `expr!` (non-null) | unwrap Option or Nullish | unwrap Option or Nullish / direct map access |
